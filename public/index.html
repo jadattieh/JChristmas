@@ -851,6 +851,8 @@
       main[data-stage=capture] #photos .current-pair { scroll-margin: 12px; }
     }
     .pair.revealed .pose-guide { display: none !important; }
+    .slot .capture-preview { z-index: 4; }
+    .pair.revealed .live-label { visibility: hidden; }
   </style>
 </head>
 <body>
@@ -940,7 +942,7 @@
             if (live)
                 cell.classList.add('active');
             if (live && video) {
-                cell.append(video);
+                // The persistent video is attached after the strip is mounted.
                 let badge = document.createElement('span');
                 badge.className = 'live-label';
                 badge.textContent = 'LIVE';
@@ -972,7 +974,10 @@
     } let f = document.createElement('div'); f.className = 'foot'; f.textContent = 'JCHRISTMAS · TOGETHER ♡'; d.append(f); return d; }
     function button(text, fn, alt = false) { let b = document.createElement('button'); b.textContent = text; if (alt)
         b.className = 'alt'; b.onclick = () => Promise.resolve(fn()).catch(e => { $('error').textContent = e.message; busy = false; }); return b; }
-    function render() { main.dataset.stage = stage; main.innerHTML = '<section id="controls"></section><div id="photos"></div>'; let c = $('controls'); if (stage === 'home') {
+    function render() {
+        const keepCamera = stage === 'capture' && main.dataset.stage === 'capture' && video?.isConnected;
+        main.dataset.stage = stage;
+        if (!keepCamera) main.innerHTML = '<section id="controls"></section><div id="photos"></div>'; let c = $('controls'); if (stage === 'home') {
         c.innerHTML = '<small>✧ CHRISTMAS EDITION ✧</small><div class="title a">4 POSES.</div><div class="title b">1 SONG.</div><div class="title c">2 CITIES.</div><p>Even miles apart, Christmas brings us together.</p>';
         c.append(button('START ♡', () => openCamera(0, false)));
     }
@@ -997,16 +1002,84 @@
         else
             c.append(button('DOWNLOAD PNG', download));
         c.append(button('MAKE ANOTHER', () => location.href = '/', true));
-    } let e = document.createElement('p'); e.id = 'error'; c.append(e); $('photos').append(strip()); }
-    async function openCamera(i, r) { audio.pause(); if (!stream) {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-        video = document.createElement('video');
-        video.autoplay = true;
-        video.muted = true;
-        video.playsInline = true;
-        video.srcObject = stream;
+    } let e = document.createElement('p'); e.id = 'error'; c.append(e);
+        const next = strip();
+        const photos = $('photos');
+        if (keepCamera) {
+            const oldRow = photos.querySelector('.current-pair');
+            const oldStrip = oldRow.parentElement;
+            const nextRow = next.querySelector('.current-pair');
+            const active = oldRow.querySelector('.slot.active');
+            active.querySelector('.capture-preview')?.remove();
+            oldRow.classList.remove('revealed');
+            // Never detach or move the video or its ancestors.
+            for (const child of [...oldRow.children]) {
+                if (child !== active) child.remove();
+            }
+            const other = nextRow.querySelector('.slot:not(.active)');
+            if (side === 0) oldRow.append(other); else oldRow.prepend(other);
+            for (const child of [...nextRow.children]) {
+                if (!child.classList.contains('slot')) oldRow.append(child);
+            }
+            for (const child of [...oldStrip.children]) {
+                if (child !== oldRow) child.remove();
+            }
+            let before = true;
+            for (const child of [...next.children]) {
+                if (child === nextRow) { before = false; continue; }
+                if (before) oldStrip.insertBefore(child, oldRow);
+                else oldStrip.append(child);
+            }
+        } else {
+            photos.replaceChildren(next);
+            if (stage === 'capture' && video) {
+                const active = photos.querySelector('.slot.active');
+                active.prepend(video);
+            }
+        }
+    }
+    async function openCamera(i, r) {
+        if (busy) return;
+        if (id && !side && stage === 'home') throw Error('Invitation could not be loaded. Refresh the page.');
+        busy = true;
+        audio.pause();
+        try {
+            if (!navigator.mediaDevices?.getUserMedia) throw Error('Camera requires HTTPS and permission.');
+            if (!stream) {
+                stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user'}, audio: false});
+                video = document.createElement('video');
+                video.autoplay = true;
+                video.muted = true;
+                video.playsInline = true;
+                video.setAttribute('playsinline', '');
+                video.srcObject = stream;
+            }
+            if (!r) shots[side] = [];
+            n = i;
+            retake = r;
+            stage = 'capture';
+            busy = false;
+            render();
+            await video.play();
+        } catch (e) {
+            cancel();
+            $('error').textContent = e.message;
+        }
+    }
+    async function freshFrame() {
+        if (!video || !stream?.getVideoTracks().some(track => track.readyState === 'live')) throw Error('Camera disconnected. Please restart capture.');
         await video.play();
-    } if (!r) shots[side] = []; n = i; retake = r; stage = 'capture'; busy = false; render(); }
+        if (typeof video.requestVideoFrameCallback === 'function') {
+            await new Promise((resolve, reject) => {
+                let handle;
+                const timeout = setTimeout(() => {
+                    video?.cancelVideoFrameCallback?.(handle);
+                    reject(Error('Camera stopped delivering frames. Please restart capture.'));
+                }, 3000);
+                handle = video.requestVideoFrameCallback(() => { clearTimeout(timeout); resolve(); });
+            });
+        } else if (video.readyState < 2) throw Error('Camera not ready.');
+    }
     function cancel() { token++; cancelAnimationFrame(raf); audio.pause(); if (stream) { stream.getTracks().forEach(track => track.stop()); stream = null; video = null; } busy = false; stage = retake ? (side ? 'done' : 'share') : 'home'; render(); }
     function snap() { let c = document.createElement('canvas'); c.width = c.height = 480; let g = c.getContext('2d'), w = video.videoWidth, h = video.videoHeight, z = Math.min(w, h); if (!z)
         throw Error('Camera not ready'); g.translate(480, 0); g.scale(-1, 1); g.drawImage(video, (w - z) / 2, (h - z) / 2, z, z, 0, 0, 480, 480); shots[side][n] = c.toDataURL('image/jpeg', .85); }
@@ -1026,7 +1099,7 @@
         }
         scrollToCamera();
         let from = performance.now();
-        function tick(now) {
+        async function tick(now) {
             if (t !== token) return;
             const p = Math.min(1, (now - from) / (durations[n] * 1000));
             $('line').style.width = p * 100 + '%';
@@ -1035,14 +1108,15 @@
                 raf = requestAnimationFrame(tick);
                 return;
             }
-            try { snap(); }
-            catch (e) { cancel(); $('error').textContent = e.message; return; }
+            try { await freshFrame(); if (t !== token) return; snap(); }
+            catch (e) { if (t !== token) return; cancel(); $('error').textContent = e.message; return; }
             const row = document.querySelector('.current-pair');
             const cell = row.querySelector('.slot.active');
             const img = new Image();
             img.src = shots[side][n];
             img.alt = `Photo ${n + 1}`;
-            cell.replaceChildren(img);
+            img.className = 'capture-preview';
+            cell.append(img);
             row.classList.add('revealed');
             setTimeout(() => {
                 if (t !== token) return;
@@ -1081,8 +1155,9 @@
             const timeout = setTimeout(() => controller.abort(), 20000);
             try {
                 const response = await fetch(url, {...options, signal: controller.signal});
-                if (!response.ok) throw Error(`Server returned ${response.status}`);
-                return await response.json();
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw Error(`${data.error || 'Server returned ' + response.status} (${response.status})`);
+                return data;
             } finally { clearTimeout(timeout); }
         }
         try {
@@ -1125,8 +1200,7 @@
             if (d.right.length === 4)
                 stage = 'done';
         }
-        else
-            id = null;
+        else { throw Error('Could not load invitation (' + r.status + '). Please refresh and retry.'); }
     } render(); })().catch(e => { render(); $('error').textContent = e.message; });
     
   </script>
