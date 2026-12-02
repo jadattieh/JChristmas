@@ -1,0 +1,2 @@
+const crypto=require('crypto');const db=require('../lib/db');
+module.exports=async(req,res)=>{res.setHeader('Cache-Control','no-store');if(req.method!=='POST')return res.status(405).json({error:'Method not allowed'});try{const id=crypto.randomBytes(12).toString('hex');await (await db()).insertOne({_id:id,left:[],right:[],createdAt:new Date()});return res.status(201).json({id})}catch(e){console.error('Session creation failed');return res.status(500).json({error:'Could not create session'})}};

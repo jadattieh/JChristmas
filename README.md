@@ -1,0 +1,2 @@
+# JChristmas
+Vercel static frontend and Node serverless API. Set MONGODB_URI in Vercel environment variables. MongoDB database jchristmas, collection sessions. Use a private Git repository. Only publish audio if authorized. Session links are bearer links: anyone with the link can read or modify photos. No automatic deletion is configured; set a TTL index on createdAt if desired. Local development: npm install, npx vercel dev (with environment configured). Deploy with Vercel Git integration, framework Other, output public. No build command needed.
