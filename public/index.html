@@ -851,9 +851,13 @@
       main[data-stage=capture] #photos .current-pair { scroll-margin: 12px; }
     }
     .pair.revealed .pose-guide { display: none !important; }
-    .slot .capture-preview { z-index: 4; }
+    .slot .capture-preview { z-index: 4; width: 48%; height: 48%; inset: auto 5px 5px auto; border: 3px solid #fff1d6; box-shadow: 0 3px 12px #0008; }
     .pair.revealed .live-label { visibility: hidden; }
-  </style>
+  
+    @media(max-width:600px){
+      main[data-stage=capture] #photos .current-pair .slot.partner-reference {display:block;position:absolute;top:8px;right:8px;width:25%;z-index:5;border:2px solid #fff1d6;pointer-events:none;}
+    }
+    </style>
 </head>
 <body>
   <div class="festive-atmosphere" aria-hidden="true">
@@ -883,6 +887,7 @@
   <script>
     const $ = x => document.getElementById(x), audio = $('song'), main = $('main');
     let id = location.pathname.match(/^\/s\/([a-f0-9]{24})$/)?.[1], side = 0, shots = [[], []], stage = 'home', n = 0, stream, video, busy = false, retake = false, raf, token = 0;
+    let owner = null;
     const start = 14;
     let musicMuted = false;
     const lyrics = ['Last Christmas I gave you my heart', 'But the very next day you gave it away', 'This year to save me from tears', "I'll give it to someone special"];
@@ -951,6 +956,7 @@
             else if (shots[s][i]) {
                 let img = new Image();
                 img.src = shots[s][i];
+                if (!clean && stage === 'capture' && i === n && side === 1 && s === 0) cell.classList.add('partner-reference');
                 cell.append(img);
                 if (!clean && !busy && stage !== 'capture' && s === side) {
                     cell.classList.add('edit');
@@ -979,6 +985,7 @@
         main.dataset.stage = stage;
         if (!keepCamera) main.innerHTML = '<section id="controls"></section><div id="photos"></div>'; let c = $('controls'); if (stage === 'home') {
         c.innerHTML = '<small>✧ CHRISTMAS EDITION ✧</small><div class="title a">4 POSES.</div><div class="title b">1 SONG.</div><div class="title c">2 CITIES.</div><p>Even miles apart, Christmas brings us together.</p>';
+        if (side) { c.innerHTML = '<small>YOUR PARTNER IS WAITING ♡</small><h2>Complete your Christmas memory.</h2><p>Your partner’s photos are ready. Add your four photos.</p>'; }
         c.append(button('START ♡', () => openCamera(0, false)));
     }
     else if (stage === 'capture') {
@@ -1058,9 +1065,10 @@
             n = i;
             retake = r;
             stage = 'capture';
-            busy = false;
             render();
             await video.play();
+            busy = false;
+            render();
         } catch (e) {
             cancel();
             $('error').textContent = e.message;
@@ -1088,7 +1096,7 @@
         const t = ++token;
         busy = true;
         const offset = durations.slice(0, n).reduce((a, b) => a + b + 1, 0);
-        audio.currentTime = start + offset;
+        try { audio.currentTime = start + offset; } catch (_) {}
         // Camera timing must not depend on audio playback.
         audio.play().catch(() => {});
         render();
@@ -1108,7 +1116,18 @@
                 raf = requestAnimationFrame(tick);
                 return;
             }
-            try { await freshFrame(); if (t !== token) return; snap(); }
+            try {
+                try { await freshFrame(); } catch (firstError) {
+                    if (t !== token) return;
+                    stream?.getTracks().forEach(track => track.stop());
+                    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
+                    if (t !== token) { stream.getTracks().forEach(track => track.stop()); return; }
+                    video.srcObject = stream;
+                    await freshFrame();
+                }
+                if (t !== token) return;
+                snap();
+            }
             catch (e) { if (t !== token) return; cancel(); $('error').textContent = e.message; return; }
             const row = document.querySelector('.current-pair');
             const cell = row.querySelector('.slot.active');
@@ -1162,14 +1181,14 @@
         }
         try {
             if (!id) {
-                const data = await save('/api/session', {method: 'POST'});
+                const data = await save('/api/session', {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({photos:shots[0]})});
                 if (!data.id) throw Error('Missing session ID');
                 id = data.id;
-            }
-            await save('/api/session/' + id, {
+                owner = data.owner;
+            } else await save('/api/session/' + id, {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({side: side ? 'right' : 'left', photos: shots[side]})
+                body: JSON.stringify({side: side ? 'right' : 'left', photos: shots[side], owner})
             });
             $('error').textContent = 'Photos saved!';
             await animation;

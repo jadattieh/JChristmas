@@ -1,2 +1,20 @@
-const db=require('../../lib/db');
-module.exports=async(req,res)=>{res.setHeader('Cache-Control','no-store');const id=req.query.id;if(typeof id!=='string'||!/^[a-f0-9]{24}$/.test(id))return res.status(400).json({error:'Invalid session'});try{const col=await db();if(req.method==='POST'){let v=req.body;if(typeof v==='string')try{v=JSON.parse(v)}catch{return res.status(400).json({error:'Invalid JSON'})}if(!v||!['left','right'].includes(v.side)||!Array.isArray(v.photos)||v.photos.length!==4||!v.photos.every(x=>typeof x==='string'&&x.length<=750000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(x)))return res.status(400).json({error:'Invalid photos'});const result=await col.updateOne({_id:id},{$set:{[v.side]:v.photos}});if(!result.matchedCount)return res.status(404).json({error:'Not found'})}else if(req.method!=='GET')return res.status(405).json({error:'Method not allowed'});const data=await col.findOne({_id:id},{projection:{_id:0,left:1,right:1}});return data?res.json(data):res.status(404).json({error:'Not found'})}catch(e){return db.report(e,res)}};
+const storage = require('../../lib/storage');
+module.exports = async (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  const id = req.query.id;
+  if (!storage.validId(id)) return res.status(400).json({error:'Invalid invitation'});
+  try {
+    const left = await storage.read(id,'left');
+    if (!left) return res.status(404).json({error:'Invitation not found'});
+    if (req.method === 'POST') {
+      const data = storage.body(req);
+      if (!['left','right'].includes(data?.side) || !storage.validPhotos(data.photos)) return res.status(400).json({error:'Invalid photos'});
+      if (data.side === 'left' && data.owner !== left.owner) return res.status(403).json({error:'Only the creator can edit the left photos'});
+      await storage.write(id,data.side,{photos:data.photos,...(data.side === 'left' ? {owner:left.owner}: {})});
+      return res.json({ok:true});
+    }
+    if (req.method !== 'GET') return res.status(405).json({error:'Method not allowed'});
+    const right = await storage.read(id,'right');
+    return res.json({left:left.photos,right:right?.photos || []});
+  } catch(e) { return storage.fail(res,e); }
+};
