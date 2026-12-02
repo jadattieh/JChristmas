@@ -793,7 +793,7 @@
         transform: none;
         margin: 0 auto;
       }
-      main[data-stage=capture] #photos .pair:not(.current-pair),main[data-stage=capture] #photos .foot {
+      main[data-stage=capture] #photos .pair:not(.current-pair):not(.captured-pair),main[data-stage=capture] #photos .foot {
         display: none;
       }
       main[data-stage=capture] #photos .current-pair {
@@ -811,7 +811,7 @@
       main[data-stage=capture] #photos .desktop-guide {
         display: none !important;
       }
-      main[data-stage=capture] #photos .mobile-guide:not([style*="display: none"]) {
+      main[data-stage=capture] #photos .mobile-guide:not([style*="display: none"]):not([style*="display:none"]) {
         display: block !important;
       }
       main[data-stage=capture] #controls {
@@ -844,6 +844,13 @@
         padding: 8px;
       }
     }
+    @media (max-width: 600px) {
+      main[data-stage=capture] #photos .captured-pair { display: flex; margin-bottom: 8px; }
+      main[data-stage=capture] #photos .captured-pair .slot:not(.captured) { display: none; }
+      main[data-stage=capture] #photos .captured-pair .slot.captured { width: 100%; aspect-ratio: 1; }
+      main[data-stage=capture] #photos .current-pair { scroll-margin: 12px; }
+    }
+    .pair.revealed .pose-guide { display: none !important; }
   </style>
 </head>
 <body>
@@ -923,9 +930,12 @@
     function strip(clean = false) { let d = document.createElement('div'); d.className = 'strip'; for (let i = 0; i < 4; i++) {
         let row = document.createElement('div');
         row.className = 'pair';
+        const captured = !clean && stage === 'capture' && i !== n && Boolean(shots[side][i]);
+        if (captured) row.classList.add('captured-pair');
         for (let s = 0; s < 2; s++) {
             let cell = document.createElement('div');
             cell.className = 'slot';
+            if (captured && s === side) cell.classList.add('captured');
             let live = !clean && stage === 'capture' && i === n && s === side;
             if (live)
                 cell.classList.add('active');
@@ -940,7 +950,7 @@
                 let img = new Image();
                 img.src = shots[s][i];
                 cell.append(img);
-                if (!clean && !busy && s === side) {
+                if (!clean && !busy && stage !== 'capture' && s === side) {
                     cell.classList.add('edit');
                     cell.onclick = () => openCamera(i, true);
                 }
@@ -996,48 +1006,109 @@
         video.playsInline = true;
         video.srcObject = stream;
         await video.play();
-    } n = i; retake = r; stage = 'capture'; busy = false; render(); }
-    function cancel() { token++; cancelAnimationFrame(raf); audio.pause(); busy = false; stage = retake ? (side ? 'done' : 'share') : 'home'; render(); }
+    } if (!r) shots[side] = []; n = i; retake = r; stage = 'capture'; busy = false; render(); }
+    function cancel() { token++; cancelAnimationFrame(raf); audio.pause(); if (stream) { stream.getTracks().forEach(track => track.stop()); stream = null; video = null; } busy = false; stage = retake ? (side ? 'done' : 'share') : 'home'; render(); }
     function snap() { let c = document.createElement('canvas'); c.width = c.height = 480; let g = c.getContext('2d'), w = video.videoWidth, h = video.videoHeight, z = Math.min(w, h); if (!z)
         throw Error('Camera not ready'); g.translate(480, 0); g.scale(-1, 1); g.drawImage(video, (w - z) / 2, (h - z) / 2, z, z, 0, 0, 480, 480); shots[side][n] = c.toDataURL('image/jpeg', .85); }
-    async function capture() { if (busy)
-        return; let t = ++token; busy = true; let offset = durations.slice(0, n).reduce((a, b) => a + b + 1, 0); audio.currentTime = start + offset; try {
-        await audio.play();
-    }
-    catch (e) {
-        busy = false;
+    async function capture() {
+        if (busy) return;
+        const t = ++token;
+        busy = true;
+        const offset = durations.slice(0, n).reduce((a, b) => a + b + 1, 0);
+        audio.currentTime = start + offset;
+        // Camera timing must not depend on audio playback.
+        audio.play().catch(() => {});
         render();
-        $('error').textContent = 'Audio could not start: ' + e.message;
-        return;
-    } render(); let from = audio.currentTime; function tick() { if (t !== token)
-        return; let p = Math.min(1, (audio.currentTime - from) / durations[n]); $('line').style.width = p * 100 + '%'; $('bar' + n).style.width = p * 100 + '%'; if (p < 1) {
+        function scrollToCamera() {
+            if (window.innerWidth <= 600) {
+                document.querySelector('.current-pair')?.scrollIntoView({block: 'center', behavior: 'smooth'});
+            }
+        }
+        scrollToCamera();
+        let from = performance.now();
+        function tick(now) {
+            if (t !== token) return;
+            const p = Math.min(1, (now - from) / (durations[n] * 1000));
+            $('line').style.width = p * 100 + '%';
+            $('bar' + n).style.width = p * 100 + '%';
+            if (p < 1) {
+                raf = requestAnimationFrame(tick);
+                return;
+            }
+            try { snap(); }
+            catch (e) { cancel(); $('error').textContent = e.message; return; }
+            const row = document.querySelector('.current-pair');
+            const cell = row.querySelector('.slot.active');
+            const img = new Image();
+            img.src = shots[side][n];
+            img.alt = `Photo ${n + 1}`;
+            cell.replaceChildren(img);
+            row.classList.add('revealed');
+            setTimeout(() => {
+                if (t !== token) return;
+                if (n === 3 || retake) {
+                    audio.pause();
+                    finish();
+                    return;
+                }
+                n++;
+                render();
+                scrollToCamera();
+                from = performance.now();
+                raf = requestAnimationFrame(tick);
+            }, 1000);
+        }
         raf = requestAnimationFrame(tick);
-        return;
-    } try {
-        snap();
     }
-    catch (e) {
-        cancel();
-        $('error').textContent = e.message;
-        return;
-    } if (n === 3 || retake) {
+
+    async function finish() {
         audio.pause();
-        busy = false;
-        finish().catch(e => { stage = 'capture'; render(); $('error').textContent = e.message; });
-        return;
-    } setTimeout(() => { if (t !== token)
-        return; n++; render(); from = audio.currentTime; raf = requestAnimationFrame(tick); }, 1000); } raf = requestAnimationFrame(tick); }
-    async function finish() { if (!id) {
-        let r = await fetch('/api/session', { method: 'POST' });
-        if (!r.ok)
-            throw Error('Could not create session');
-        id = (await r.json()).id;
-    } let r = await fetch('/api/session/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ side: side ? 'right' : 'left', photos: shots[side] }) }); if (!r.ok)
-        throw Error('Could not save session'); if (stream) {
-        stream.getTracks().forEach(t => t.stop());
-        stream = null;
-        video = null;
-    } stage = 'printing'; main.dataset.stage = stage; main.innerHTML = '<div class="printscene"><h2>Printing your Christmas memory...</h2><div class="printer"><div class="hole"></div></div><div class="zone"><div class="floor"></div><div class="paper" id="paper"></div></div></div>'; $('paper').append(strip(true)); setTimeout(() => { stage = side ? 'done' : 'share'; render(); }, 4500); }
+        cancelAnimationFrame(raf);
+        busy = true;
+        stage = 'printing';
+        main.dataset.stage = stage;
+        main.innerHTML = '<div class="printscene"><h2>Printing your Christmas memory...</h2><div class="printer"><div class="hole"></div></div><div class="zone"><div class="floor"></div><div class="paper" id="paper"></div></div><p id="error">Saving your photos...</p><div id="saveActions"></div></div>';
+        $('paper').append(strip(true));
+        window.scrollTo(0, 0);
+        if (stream) {
+            stream.getTracks().forEach(track => track.stop());
+            stream = null;
+            video = null;
+        }
+        const animation = new Promise(resolve => setTimeout(resolve, 4500));
+        async function save(url, options) {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 20000);
+            try {
+                const response = await fetch(url, {...options, signal: controller.signal});
+                if (!response.ok) throw Error(`Server returned ${response.status}`);
+                return await response.json();
+            } finally { clearTimeout(timeout); }
+        }
+        try {
+            if (!id) {
+                const data = await save('/api/session', {method: 'POST'});
+                if (!data.id) throw Error('Missing session ID');
+                id = data.id;
+            }
+            await save('/api/session/' + id, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({side: side ? 'right' : 'left', photos: shots[side]})
+            });
+            $('error').textContent = 'Photos saved!';
+            await animation;
+            busy = false;
+            retake = false;
+            stage = side ? 'done' : 'share';
+            render();
+            window.scrollTo(0, 0);
+        } catch (e) {
+            busy = false;
+            $('error').textContent = 'Could not save photos: ' + e.message + '. Your photos are still here. Please retry.';
+            $('saveActions').append(button('RETRY SAVING', finish));
+        }
+    }
     async function download() { let c = document.createElement('canvas'); c.width = 1000; c.height = 2040; let g = c.getContext('2d'); g.fillStyle = '#e5cca0'; g.fillRect(0, 0, 1000, 2040); for (let i = 0; i < 4; i++)
         for (let s = 0; s < 2; s++) {
             let im = new Image();
